@@ -10,6 +10,7 @@ Use Express.js as mental reference. Don't build a complex server upfront - incre
 
 ## Constraints / Preferences
 - **HARD RULE: Do NOT write/edit code in this project until user explicitly says "write code" or "you can code"** - Only guide, explain, review. User writes all code.
+- **HARD RULE: Every stage must be git committed** - After completing each Learning Path stage, create a git commit (e.g., `feat: stage 1 mux & health`). No stage is considered done without a commit. Verify with `git log --oneline` and `git status` clean.
 - Single file for now (`main.go`) - don't split to `internal/` until it hurts (~150 lines)
 - Stdlib only (`net/http`, `sync`, `encoding/json`, `math/rand`, `net/url`) - no chi/gin/frameworks
 - In-memory only - no persistence for now
