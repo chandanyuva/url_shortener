@@ -1,0 +1,12 @@
+# Binaries
+http_server
+*.exe
+*.out
+
+# Go build cache
+*.test
+
+# IDE
+.idea/
+.vscode/
+*.swp
