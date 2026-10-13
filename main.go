@@ -3,29 +3,15 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"http_server/internal/storage"
 	"log"
-	"math/rand"
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 )
 
-var (
-	store = make(map[string]string)
-	mu    sync.RWMutex
-)
-
-const charset = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-
-func generateID(n int) string {
-	b := make([]byte, n)
-	for i := range b {
-		b[i] = charset[rand.Intn(len(charset))]
-	}
-	return string(b)
-}
+var db = storage.New()
 
 func ValidateURL(rawURL string) (*url.URL, error) {
 	// 1. Parse the URL strictly
@@ -66,27 +52,14 @@ func handleShorten(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	var id string
-	for {
-		id = generateID(6)
-		mu.RLock()
-		_, exists := store[id]
-		mu.RUnlock()
-		if !exists {
-			break
-		}
-	}
-	mu.Lock()
-	store[id] = req.URL
-	mu.Unlock()
+
+	id := db.Create(req.URL)
 	writeJSON(w, 201, map[string]string{"short_url": "http://localhost:8080/" + id})
 }
 
 func handleRedirect(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	mu.RLock()
-	original, exists := store[id]
-	mu.RUnlock()
+	original, exists := db.Get(id)
 	if !exists {
 		writeJSON(w, 404, map[string]string{"error": "id not in store"})
 		return
