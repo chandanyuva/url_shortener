@@ -5,13 +5,16 @@ Learn building a Go HTTP server in Go from first principles via a practical URL 
 Use Express.js as mental reference. Don't build a complex server upfront - incremental, hands-on.
 
 ## Current State
-- `main.go:1-14` - simple `http.HandleFunc("/", ...)` + `http.ListenAndServe(":8080", nil)`
-- `go.mod:3` - Go 1.27.1, stdlib only
+- `main.go` (~21 lines) - wiring only: `storage.New()` + `handler.New(db)` + `NewServeMux` + `middleware.Logging(mux)`
+- `internal/storage/memory.go` - `package storage`, `Store{mu, m}` + `New/Get/Create` (non-idempotent, unique ID per POST), unexported `charset`/`generateID`
+- `internal/handler/handler.go` - `package handler`, `Handler{Store}` + `New` + `Health/Shorten/Redirect` methods, unexported `writeJSON`/`validateURL`
+- `internal/middleware/logger.go` - `package middleware`, `Logging(next)` wrapper
+- `go.mod:3` - Go 1.27.1, stdlib only, `module http_server`
 
 ## Constraints / Preferences
 - **HARD RULE: Do NOT write/edit code in this project until user explicitly says "write code" or "you can code"** - Only guide, explain, review. User writes all code.
 - **HARD RULE: Every stage must be git committed** - After completing each Learning Path stage, create a git commit (e.g., `feat: stage 1 mux & health`). No stage is considered done without a commit. Verify with `git log --oneline` and `git status` clean.
-- Single file for now (`main.go`) - don't split to `internal/` until it hurts (~150 lines)
+- Split done (stage 6, manual): `main.go` wiring + `internal/storage|handler|middleware` - keep packages thin, no cycles (`handler -> storage` only)
 - Stdlib only (`net/http`, `sync`, `encoding/json`, `math/rand`, `net/url`) - no chi/gin/frameworks
 - In-memory only - no persistence for now
 - Short ID: 6-char base62 via `math/rand`
@@ -37,6 +40,7 @@ Use Express.js as mental reference. Don't build a complex server upfront - incre
 3. POST /shorten - JSON decode, url validation, store
 4. GET /{id} - PathValue, redirect, 404
 5. Middleware - loggingMiddleware wrapping mux
+6. Split (manual) - 6a storage, 6b handlers, 6c middleware + thin main
 
 ## Verification
 - `curl http://localhost:8080/health` -> 200
