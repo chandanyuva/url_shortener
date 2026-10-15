@@ -1,9 +1,9 @@
 package main
 
 import (
-	"http_server/internal/handler"
-	"http_server/internal/middleware"
-	"http_server/internal/storage"
+	"github.com/chandanyuva/url_shortener/internal/handler"
+	"github.com/chandanyuva/url_shortener/internal/middleware"
+	"github.com/chandanyuva/url_shortener/internal/storage"
 	"log"
 	"net/http"
 )

@@ -3,7 +3,7 @@ package handler
 import (
 	"encoding/json"
 	"fmt"
-	"http_server/internal/storage"
+	"github.com/chandanyuva/url_shortener/internal/storage"
 	"net/http"
 	"net/url"
 	"strings"
