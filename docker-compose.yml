@@ -1,0 +1,11 @@
+services:
+  url_shortener:
+    build: .
+    ports:
+      - "8080:8080"
+    volumes:
+      - urls-data:/data
+    restart: unless-stopped
+
+volumes:
+  urls-data:

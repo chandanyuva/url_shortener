@@ -5,7 +5,7 @@ Learn building a Go HTTP server in Go from first principles via a practical URL 
 Use Express.js as mental reference. Don't build a complex server upfront - incremental, hands-on.
 
 ## Current State
-- `main.go` (~21 lines) - wiring only: `storage.New()` + `handler.New(db)` + `NewServeMux` + `middleware.Logging(mux)`
+- `main.go` (~26 lines) - wiring only: `storage.New(path)` (`DB_PATH` env, fallback `"urls.db"`) + `handler.New(db)` + `NewServeMux` + `middleware.Logging(mux)`
 - `internal/storage/sqlite.go` - `package storage`, `Store{db}` + `New(path)/Get/Create/Close` (non-idempotent, unique ID per POST), unexported `charset`/`generateID`
 - `internal/handler/handler.go` - `package handler`, `Handler{Store}` + `New` + `Health/Shorten/Redirect` methods, unexported `writeJSON`/`validateURL`
 - `internal/middleware/logger.go` - `package middleware`, `Logging(next)` wrapper
@@ -19,7 +19,41 @@ Use Express.js as mental reference. Don't build a complex server upfront - incre
 - Stdlib + `modernc.org/sqlite` for persistence (`net/http`, `sync`, `encoding/json`, `math/rand`, `net/url`, `database/sql`) - no chi/gin/frameworks
 - Persistence: `urls.db` SQLite file in repo root via `modernc.org/sqlite`, gitignored (`*.db*`)
 - Short ID: 6-char base62 via `math/rand`
+- Container: single-stage `golang:1.27-alpine` Dockerfile (`go build` baked, `HEALTHCHECK`) + `docker-compose.yml` (named volume `urls-data` at `/data`, `DB_PATH=/data/urls.db`) - verified healthy, DB persisted across restart
 - Tests: agent writes them, user reads/understands (user does not write test code); `t.Log` at key points in every test (visible with `go test -v`)
+
+## Docker Optimization (future - NOT used yet)
+Current live image is single-stage (`FROM golang:1.27-alpine` + `go build`, toolchain baked in, ~800MB).
+Optimization target - multi-stage, smaller, non-root:
+
+```dockerfile
+FROM golang:1.27-alpine AS builder
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /out/url_shortener .
+
+FROM alpine:latest
+RUN adduser -D -u 10001 app \
+ && mkdir -p /data \
+ && chown app:app /data
+COPY --from=builder /out/url_shortener /usr/local/bin/url_shortener
+USER app
+WORKDIR /data
+ENV DB_PATH=/data/urls.db
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+  CMD wget -qO- http://127.0.0.1:8080/health || exit 1
+ENTRYPOINT ["url_shortener"]
+```
+
+Improvements over current: multi-stage (binary only in final image, ~15-25MB vs ~800MB), `CGO_ENABLED=0`
+static binary (works because `modernc.org/sqlite` is pure Go), `-ldflags "-s -w"` (strip symbols/debug),
+`COPY go.mod go.sum` + `go mod download` dep-cache layer, non-root `app` user + `chown /data` (named
+volume inherits ownership), `WORKDIR /data` + exec-form `ENTRYPOINT`.
+Also consider: pin `alpine:3.x` instead of `latest`, `--mount=type=cache` for module/build cache,
+`.dockerignore` `**/*_test.go`, distroless/scratch base.
 
 ## Project Spec: Simple URL Shortener
 - `POST /shorten` Body: `{"url":"https://example.com"}` -> Response: 201 `{"short_url":"http://localhost:8080/Ab3x9"}`
@@ -45,6 +79,7 @@ Use Express.js as mental reference. Don't build a complex server upfront - incre
 6. Split (manual) - 6a storage, 6b handlers, 6c middleware + thin main
 7. Persistence (drop-in) - `urls.db` SQLite file via `modernc.org/sqlite`, `Store{db}` drop-in replacement for `Store{mu,m}`
 8. Testing - stdlib `testing` + `httptest`, table-driven `t.Run` subtests, `t.Log`, `t.TempDir()` isolation
+9. Containerization - single-stage `Dockerfile` + `docker-compose.yml`, named volume, healthcheck, `DB_PATH` env
 
 ## Verification
 - **Primary:** `gofmt -l . && go vet ./... && go test -race -count=1 ./...` - all green (16 tests)
@@ -52,3 +87,4 @@ Use Express.js as mental reference. Don't build a complex server upfront - incre
 - `curl -X POST localhost:8080/shorten -H 'Content-Type: application/json' -d '{"url":"https://example.com"}'` -> 201
 - `curl -v http://localhost:8080/{id}` -> 302 Location
 - `go run -race .` - no data race (now covered by `go test -race`)
+- **Container:** `docker compose up --build -d` -> `docker compose ps` shows `healthy` -> curl health/shorten -> `docker compose restart` -> `GET /{id}` still 302 (volume persisted) -> `docker compose down`

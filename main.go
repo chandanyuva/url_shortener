@@ -6,10 +6,15 @@ import (
 	"github.com/chandanyuva/url_shortener/internal/storage"
 	"log"
 	"net/http"
+	"os"
 )
 
 func main() {
-	db := storage.New("urls.db")
+	path := os.Getenv("DB_PATH")
+	if path == "" {
+		path = "urls.db"
+	}
+	db := storage.New(path)
 	h := handler.New(db)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", h.Health)
