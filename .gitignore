@@ -10,3 +10,4 @@ url_shortener
 .idea/
 .vscode/
 *.swp
+*.db*
