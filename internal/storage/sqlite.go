@@ -23,8 +23,8 @@ type Store struct {
 	db *sql.DB
 }
 
-func New() *Store {
-	db, err := sql.Open("sqlite", "urls.db")
+func New(path string) *Store {
+	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -61,4 +61,9 @@ func (s *Store) Create(longURL string) string {
 		}
 		log.Fatal(err)
 	}
+}
+
+// Close releases the underlying database connection.
+func (s *Store) Close() error {
+	return s.db.Close()
 }

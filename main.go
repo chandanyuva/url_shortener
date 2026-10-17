@@ -9,7 +9,7 @@ import (
 )
 
 func main() {
-	db := storage.New()
+	db := storage.New("urls.db")
 	h := handler.New(db)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", h.Health)
