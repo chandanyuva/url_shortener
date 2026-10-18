@@ -127,7 +127,10 @@ func TestRedirect(t *testing.T) {
 	mux.HandleFunc("GET /{id}", h.Redirect)
 
 	t.Run("known id redirects 302", func(t *testing.T) {
-		id := h.Store.Create("https://example.com")
+		id, err := h.Store.Create("https://example.com")
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
 		t.Log("created id:", id)
 
 		rec := httptest.NewRecorder()

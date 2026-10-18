@@ -2,6 +2,8 @@ package storage
 
 import (
 	"database/sql"
+	"errors"
+	"fmt"
 	"log"
 	"math/rand"
 	"strings"
@@ -19,6 +21,8 @@ func generateID(n int) string {
 	return string(b)
 }
 
+var ErrNotFound = errors.New("url not found")
+
 type Store struct {
 	db *sql.DB
 }
@@ -35,31 +39,35 @@ func New(path string) *Store {
 	return &Store{db: db}
 }
 
-func (s *Store) Get(id string) (string, bool) {
+func (s *Store) Get(id string) (string, error) {
 	var longURL string
 	err := s.db.QueryRow("SELECT long_url FROM urls WHERE id = ?", id).Scan(&longURL)
-	if err == sql.ErrNoRows {
-		return "", false
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
 	}
 	if err != nil {
-		log.Fatal(err)
+		return "", fmt.Errorf("get %q: %w", id, err)
 	}
-	return longURL, true
+	return longURL, nil
+}
+
+func isUniqueViolation(err error) bool {
+	return strings.Contains(err.Error(), "UNIQUE") || strings.Contains(err.Error(), "PRIMARY")
 }
 
 // Create stores longURL under a fresh unique 6-char ID.
 // Non-idempotent: same URL twice -> two different IDs
-func (s *Store) Create(longURL string) string {
+func (s *Store) Create(longURL string) (string, error) {
 	for {
 		id := generateID(6)
 		_, err := s.db.Exec("INSERT INTO urls (id, long_url) VALUES (?,?)", id, longURL)
 		if err == nil {
-			return id
+			return id, nil
 		}
-		if strings.Contains(err.Error(), "UNIQUE") || strings.Contains(err.Error(), "PRIMARY") {
-			continue // collision - another ID
+		if isUniqueViolation(err) {
+			continue // collision - try another ID
 		}
-		log.Fatal(err)
+		return "", fmt.Errorf("create: %w", err)
 	}
 }
 

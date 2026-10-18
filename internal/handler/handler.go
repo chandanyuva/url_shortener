@@ -2,11 +2,13 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
-	"github.com/chandanyuva/url_shortener/internal/storage"
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/chandanyuva/url_shortener/internal/storage"
 )
 
 type Handler struct {
@@ -65,14 +67,22 @@ func (h *Handler) Shorten(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id := h.Store.Create(req.URL)
+	id, err := h.Store.Create(req.URL)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to store URL"})
+		return
+	}
 	writeJSON(w, 201, map[string]string{"short_url": "http://localhost:8080/" + id})
 }
 func (h *Handler) Redirect(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	original, exists := h.Store.Get(id)
-	if !exists {
-		writeJSON(w, 404, map[string]string{"error": "id not in store"})
+	original, err := h.Store.Get(id)
+	if errors.Is(err, storage.ErrNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "id not in store"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to look up id"})
 		return
 	}
 	http.Redirect(w, r, original, http.StatusFound)

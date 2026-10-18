@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,10 +14,13 @@ func newTestStore(t *testing.T) *Store {
 
 func TestCreateGetRoundtrip(t *testing.T) {
 	s := newTestStore(t)
-	id := s.Create("https://example.com")
-	got, ok := s.Get(id)
-	if !ok {
-		t.Fatalf("Get(%q) not found", id)
+	id, err := s.Create("https://example.com")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	got, err := s.Get(id)
+	if err != nil {
+		t.Fatalf("Get(%q): %v", id, err)
 	}
 	if got != "https://example.com" {
 		t.Errorf("Get(%q) = %q, want %q", id, got, "https://example.com")
@@ -57,8 +61,14 @@ func TestGenerateIDUnique(t *testing.T) {
 
 func TestCreateNonIdempotent(t *testing.T) {
 	s := newTestStore(t)
-	id1 := s.Create("https://example.com")
-	id2 := s.Create("https://example.com")
+	id1, err := s.Create("https://example.com")
+	if err != nil {
+		t.Fatalf("Create #1: %v", err)
+	}
+	id2, err := s.Create("https://example.com")
+	if err != nil {
+		t.Fatalf("Create #2: %v", err)
+	}
 	t.Log("id1:", id1, "id2:", id2)
 	if id1 == id2 {
 		t.Errorf("same URL twice -> same id %q; spec: unique id per POST", id1)
@@ -67,10 +77,10 @@ func TestCreateNonIdempotent(t *testing.T) {
 
 func TestGetNotFound(t *testing.T) {
 	s := newTestStore(t)
-	got, ok := s.Get("zzzzzz")
-	t.Logf("Get(\"zzzzzz\") = (%q, %v)", got, ok)
-	if ok {
-		t.Errorf("empty store reported found for %q", "zzzzzz")
+	got, err := s.Get("zzzzzz")
+	t.Logf("Get(\"zzzzzz\") = (%q, %v)", got, err)
+	if !errors.Is(err, ErrNotFound) {
+		t.Errorf("Get(zzzzzz) error = %v, want ErrNotFound", err)
 	}
 	if got != "" {
 		t.Errorf("value = %q, want empty on miss", got)
@@ -79,16 +89,22 @@ func TestGetNotFound(t *testing.T) {
 
 func TestGetAfterOtherCreates(t *testing.T) {
 	s := newTestStore(t)
-	idA := s.Create("https://a.example")
-	idB := s.Create("https://b.example")
+	idA, err := s.Create("https://a.example")
+	if err != nil {
+		t.Fatalf("Create A: %v", err)
+	}
+	idB, err := s.Create("https://b.example")
+	if err != nil {
+		t.Fatalf("Create B: %v", err)
+	}
 	t.Log("idA:", idA, "idB:", idB)
 
-	gotA, okA := s.Get(idA)
-	gotB, okB := s.Get(idB)
-	t.Log("A:", gotA, okA, "| B:", gotB, okB)
+	gotA, errA := s.Get(idA)
+	gotB, errB := s.Get(idB)
+	t.Log("A:", gotA, errA, "| B:", gotB, errB)
 
-	if !okA || !okB {
-		t.Fatalf("missing entry: A=%v B=%v", okA, okB)
+	if errA != nil || errB != nil {
+		t.Fatalf("Get errors: A=%v B=%v", errA, errB)
 	}
 	if gotA != "https://a.example" {
 		t.Errorf("Get(%q) = %q, want %q", idA, gotA, "https://a.example")
@@ -102,18 +118,20 @@ func TestPersistenceReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "test.db")
 
 	s1 := New(path)
-	id := s1.Create("https://persist.example")
+	id, err := s1.Create("https://persist.example")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
 	if err := s1.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 	t.Log("closed store, reopening", path)
 
 	s2 := New(path)
-	got, ok := s2.Get(id)
-	t.Log("after reopen: id", id, "->", got, ok)
-
-	if !ok {
-		t.Fatalf("Get(%q) after reopen: not found - data not persisted", id)
+	got, err := s2.Get(id)
+	t.Log("after reopen: id", id, "->", got, err)
+	if err != nil {
+		t.Fatalf("Get(%q) after reopen: %v", id, err)
 	}
 	if got != "https://persist.example" {
 		t.Errorf("after reopen Get = %q, want %q", got, "https://persist.example")
