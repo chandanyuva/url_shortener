@@ -118,6 +118,18 @@ func TestShorten(t *testing.T) {
 			t.Errorf("body = %q, want mention of http/https", rec.Body.String())
 		}
 	})
+
+	t.Run("body over limit returns 413", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		body := `{"url":"` + strings.Repeat("a", maxBodyBytes) + `"}`
+		req := httptest.NewRequest(http.MethodPost, "/shorten", strings.NewReader(body))
+		h.Shorten(rec, req)
+		t.Log("body bytes:", len(body), "cap:", maxBodyBytes, "status:", rec.Code, "body:", rec.Body.String())
+
+		if rec.Code != http.StatusRequestEntityTooLarge {
+			t.Errorf("status = %d, want 413", rec.Code)
+		}
+	})
 }
 
 func TestRedirect(t *testing.T) {

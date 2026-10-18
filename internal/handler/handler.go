@@ -11,6 +11,8 @@ import (
 	"github.com/chandanyuva/url_shortener/internal/storage"
 )
 
+const maxBodyBytes = 8 << 10 // 8 KiB request body cap
+
 type Handler struct {
 	Store *storage.Store
 }
@@ -54,11 +56,17 @@ func (h *Handler) Health(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Shorten(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	var req struct {
 		URL string `json:"url"`
 	}
 	reqDecoder := json.NewDecoder(r.Body)
 	if err := reqDecoder.Decode(&req); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
+			return
+		}
 		writeJSON(w, 400, map[string]string{"error": "Invalid JSON"})
 		return
 	}
