@@ -1,24 +1,98 @@
 package storage
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
 func newTestStore(t *testing.T) *Store {
 	t.Helper()
-	return New(filepath.Join(t.TempDir(), "test.db"))
+	s, err := New(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func TestNewReturnsError(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "does-not-exist", "test.db")
+	s, err := New(missing)
+	t.Log("New(", missing, ") ->", s, err)
+	if err == nil {
+		s.Close()
+		t.Fatal("New() = nil error for a path in a nonexistent directory")
+	}
+}
+
+func TestConcurrentCreate(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	const workers = 50
+	var wg sync.WaitGroup
+	ids := make(chan string, workers)
+	var mu sync.Mutex
+	errs := map[string]int{}
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			id, err := s.Create(ctx, "https://example.com")
+			if err != nil {
+				mu.Lock()
+				errs[err.Error()]++
+				mu.Unlock()
+				return
+			}
+			ids <- id
+		}()
+	}
+	wg.Wait()
+	close(ids)
+
+	for msg, n := range errs {
+		t.Logf("%d x Create failed: %s", n, msg)
+	}
+	ok := 0
+	unique := make(map[string]bool, workers)
+	for id := range ids {
+		ok++
+		unique[id] = true
+	}
+	t.Logf("workers=%d ok=%d unique=%d errors=%d", workers, ok, len(unique), workers-ok)
+	if len(errs) > 0 {
+		t.Errorf("concurrent Create: %d/%d failed: %v", workers-ok, workers, errs)
+	}
+	if len(unique) != workers {
+		t.Errorf("unique ids = %d, want %d", len(unique), workers)
+	}
+}
+
+func TestCreateCanceledContext(t *testing.T) {
+	s := newTestStore(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := s.Create(ctx, "https://example.com")
+	t.Log("Create with canceled ctx ->", err)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("error = %v, want context.Canceled", err)
+	}
 }
 
 func TestCreateGetRoundtrip(t *testing.T) {
 	s := newTestStore(t)
-	id, err := s.Create("https://example.com")
+	ctx := context.Background()
+	id, err := s.Create(ctx, "https://example.com")
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	got, err := s.Get(id)
+	got, err := s.Get(ctx, id)
 	if err != nil {
 		t.Fatalf("Get(%q): %v", id, err)
 	}
@@ -61,11 +135,12 @@ func TestGenerateIDUnique(t *testing.T) {
 
 func TestCreateNonIdempotent(t *testing.T) {
 	s := newTestStore(t)
-	id1, err := s.Create("https://example.com")
+	ctx := context.Background()
+	id1, err := s.Create(ctx, "https://example.com")
 	if err != nil {
 		t.Fatalf("Create #1: %v", err)
 	}
-	id2, err := s.Create("https://example.com")
+	id2, err := s.Create(ctx, "https://example.com")
 	if err != nil {
 		t.Fatalf("Create #2: %v", err)
 	}
@@ -77,7 +152,7 @@ func TestCreateNonIdempotent(t *testing.T) {
 
 func TestGetNotFound(t *testing.T) {
 	s := newTestStore(t)
-	got, err := s.Get("zzzzzz")
+	got, err := s.Get(context.Background(), "zzzzzz")
 	t.Logf("Get(\"zzzzzz\") = (%q, %v)", got, err)
 	if !errors.Is(err, ErrNotFound) {
 		t.Errorf("Get(zzzzzz) error = %v, want ErrNotFound", err)
@@ -89,18 +164,19 @@ func TestGetNotFound(t *testing.T) {
 
 func TestGetAfterOtherCreates(t *testing.T) {
 	s := newTestStore(t)
-	idA, err := s.Create("https://a.example")
+	ctx := context.Background()
+	idA, err := s.Create(ctx, "https://a.example")
 	if err != nil {
 		t.Fatalf("Create A: %v", err)
 	}
-	idB, err := s.Create("https://b.example")
+	idB, err := s.Create(ctx, "https://b.example")
 	if err != nil {
 		t.Fatalf("Create B: %v", err)
 	}
 	t.Log("idA:", idA, "idB:", idB)
 
-	gotA, errA := s.Get(idA)
-	gotB, errB := s.Get(idB)
+	gotA, errA := s.Get(ctx, idA)
+	gotB, errB := s.Get(ctx, idB)
 	t.Log("A:", gotA, errA, "| B:", gotB, errB)
 
 	if errA != nil || errB != nil {
@@ -116,9 +192,13 @@ func TestGetAfterOtherCreates(t *testing.T) {
 
 func TestPersistenceReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "test.db")
+	ctx := context.Background()
 
-	s1 := New(path)
-	id, err := s1.Create("https://persist.example")
+	s1, err := New(path)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	id, err := s1.Create(ctx, "https://persist.example")
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -127,8 +207,13 @@ func TestPersistenceReopen(t *testing.T) {
 	}
 	t.Log("closed store, reopening", path)
 
-	s2 := New(path)
-	got, err := s2.Get(id)
+	s2, err := New(path)
+	if err != nil {
+		t.Fatalf("New after reopen: %v", err)
+	}
+	t.Cleanup(func() { s2.Close() })
+
+	got, err := s2.Get(ctx, id)
 	t.Log("after reopen: id", id, "->", got, err)
 	if err != nil {
 		t.Fatalf("Get(%q) after reopen: %v", id, err)

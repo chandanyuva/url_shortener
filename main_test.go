@@ -18,7 +18,11 @@ import (
 // never touch the developer's urls.db.
 func newTestServer(t *testing.T) *httptest.Server {
 	t.Helper()
-	db := storage.New(filepath.Join(t.TempDir(), "test.db"))
+	db, err := storage.New(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("storage.New: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
 	h := handler.New(db)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", h.Health)
@@ -69,7 +73,7 @@ func TestFullCycle(t *testing.T) {
 	// 2. shorten -> 201 + short_url
 	status, body := postJSON(t, srv, "/shorten", `{"url":"https://example.com"}`)
 	su := body["short_url"]
-	id := strings.TrimPrefix(su, "http://localhost:8080/")
+	id := strings.TrimPrefix(su, srv.URL+"/")
 	t.Log("shorten:", status, su)
 	if status != http.StatusCreated {
 		t.Errorf("shorten status = %d, want 201", status)
@@ -117,8 +121,8 @@ func TestNonIdempotentViaHTTP(t *testing.T) {
 	_, body1 := postJSON(t, srv, "/shorten", `{"url":"https://example.com"}`)
 	_, body2 := postJSON(t, srv, "/shorten", `{"url":"https://example.com"}`)
 
-	id1 := strings.TrimPrefix(body1["short_url"], "http://localhost:8080/")
-	id2 := strings.TrimPrefix(body2["short_url"], "http://localhost:8080/")
+	id1 := strings.TrimPrefix(body1["short_url"], srv.URL+"/")
+	id2 := strings.TrimPrefix(body2["short_url"], srv.URL+"/")
 	t.Log("id1:", id1, "id2:", id2)
 
 	if id1 == id2 {

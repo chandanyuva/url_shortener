@@ -20,7 +20,10 @@ func main() {
 	if path == "" {
 		path = "urls.db"
 	}
-	db := storage.New(path)
+	db, err := storage.New(path)
+	if err != nil {
+		log.Fatalf("open db: %v", err)
+	}
 	h := handler.New(db)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", h.Health)

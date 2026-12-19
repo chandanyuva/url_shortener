@@ -1,17 +1,19 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
-	"log"
 	"math/rand"
-	"strings"
 
 	_ "modernc.org/sqlite"
 )
 
 const charset = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+
+// createAttempts bounds the ID-collision retry loop in Create.
+const createAttempts = 5
 
 func generateID(n int) string {
 	b := make([]byte, n)
@@ -27,21 +29,23 @@ type Store struct {
 	db *sql.DB
 }
 
-func New(path string) *Store {
-	db, err := sql.Open("sqlite", path)
+// New opens (or creates) the SQLite database at path and ensures the schema.
+func New(path string) (*Store, error) {
+	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
-		log.Fatal(err)
+		return nil, fmt.Errorf("open %q: %w", path, err)
 	}
-	_, err = db.Exec("CREATE TABLE IF NOT EXISTS urls(id TEXT PRIMARY KEY, long_url TEXT NOT NULL)")
-	if err != nil {
-		log.Fatal(err)
+	if _, err := db.Exec("CREATE TABLE IF NOT EXISTS urls(id TEXT PRIMARY KEY, long_url TEXT NOT NULL)"); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("init schema: %w", err)
 	}
-	return &Store{db: db}
+	return &Store{db: db}, nil
 }
 
-func (s *Store) Get(id string) (string, error) {
+func (s *Store) Get(ctx context.Context, id string) (string, error) {
 	var longURL string
-	err := s.db.QueryRow("SELECT long_url FROM urls WHERE id = ?", id).Scan(&longURL)
+	err := s.db.QueryRowContext(ctx, "SELECT long_url FROM urls WHERE id = ?", id).Scan(&longURL)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}
@@ -51,24 +55,32 @@ func (s *Store) Get(id string) (string, error) {
 	return longURL, nil
 }
 
-func isUniqueViolation(err error) bool {
-	return strings.Contains(err.Error(), "UNIQUE") || strings.Contains(err.Error(), "PRIMARY")
-}
-
 // Create stores longURL under a fresh unique 6-char ID.
-// Non-idempotent: same URL twice -> two different IDs
-func (s *Store) Create(longURL string) (string, error) {
-	for {
+// Non-idempotent: same URL twice -> two different IDs.
+func (s *Store) Create(ctx context.Context, longURL string) (string, error) {
+	for attempt := 1; attempt <= createAttempts; attempt++ {
 		id := generateID(6)
-		_, err := s.db.Exec("INSERT INTO urls (id, long_url) VALUES (?,?)", id, longURL)
-		if err == nil {
+		res, err := s.db.ExecContext(ctx,
+			"INSERT INTO urls (id, long_url) VALUES (?, ?) ON CONFLICT(id) DO NOTHING",
+			id, longURL)
+		if err != nil {
+			return "", fmt.Errorf("create: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return "", fmt.Errorf("create: rows affected: %w", err)
+		}
+		if n == 1 {
 			return id, nil
 		}
-		if isUniqueViolation(err) {
-			continue // collision - try another ID
-		}
-		return "", fmt.Errorf("create: %w", err)
+		// n == 0: ID collision, try another one.
 	}
+	return "", fmt.Errorf("create: no free id after %d attempts", createAttempts)
+}
+
+// Ping reports whether the database is reachable.
+func (s *Store) Ping(ctx context.Context) error {
+	return s.db.PingContext(ctx)
 }
 
 // Close releases the underlying database connection.

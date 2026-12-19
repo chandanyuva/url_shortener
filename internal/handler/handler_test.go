@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +14,19 @@ import (
 
 func newTestHandler(t *testing.T) *Handler {
 	t.Helper()
-	return New(storage.New(filepath.Join(t.TempDir(), "test.db")))
+	s, err := storage.New(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("storage.New: %v", err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return New(s)
+}
+
+// newJSONRequest builds a request with the Content-Type the API requires.
+func newJSONRequest(method, target, body string) *http.Request {
+	req := httptest.NewRequest(method, target, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	return req
 }
 
 func TestValidateURL(t *testing.T) {
@@ -68,13 +81,30 @@ func TestHealth(t *testing.T) {
 	}
 }
 
+func TestHealthDBDown(t *testing.T) {
+	h := newTestHandler(t)
+	if err := h.Store.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	h.Health(rec, httptest.NewRequest(http.MethodGet, "/health", nil))
+	t.Log("status:", rec.Code, "body:", rec.Body.String())
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("status = %d, want 503", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "database unavailable") {
+		t.Errorf("body = %q, want database unavailable", rec.Body.String())
+	}
+}
+
 func TestShorten(t *testing.T) {
 	h := newTestHandler(t)
 
 	t.Run("valid url returns 201 with short_url", func(t *testing.T) {
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/shorten", strings.NewReader(`{"url":"https://example.com"}`))
-		h.Shorten(rec, req)
+		h.Shorten(rec, newJSONRequest(http.MethodPost, "/shorten", `{"url":"https://example.com"}`))
 		t.Log("status:", rec.Code, "body:", rec.Body.String())
 
 		if rec.Code != http.StatusCreated {
@@ -85,16 +115,48 @@ func TestShorten(t *testing.T) {
 			t.Fatalf("body not JSON: %v", err)
 		}
 		su := body["short_url"]
-		id := strings.TrimPrefix(su, "http://localhost:8080/")
+		id := strings.TrimPrefix(su, "http://example.com/")
 		if id == su || id == "" {
-			t.Errorf("short_url = %q, want http://localhost:8080/<id>", su)
+			t.Errorf("short_url = %q, want http://example.com/<id>", su)
+		}
+	})
+
+	t.Run("short_url uses request host and scheme", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			target string
+			tls    bool
+			want   string
+		}{
+			{"http with custom port", "http://example.com:9000/shorten", false, "http://example.com:9000/"},
+			{"https request", "https://short.example/shorten", true, "https://short.example/"},
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				rec := httptest.NewRecorder()
+				req := newJSONRequest(http.MethodPost, c.target, `{"url":"https://example.com"}`)
+				if c.tls {
+					req.TLS = &tls.ConnectionState{}
+				}
+				h.Shorten(rec, req)
+				t.Log("target:", c.target, "status:", rec.Code, "body:", rec.Body.String())
+
+				var body map[string]string
+				if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+					t.Fatalf("body not JSON: %v", err)
+				}
+				su := body["short_url"]
+				id := strings.TrimPrefix(su, c.want)
+				if id == su || id == "" {
+					t.Errorf("short_url = %q, want %s<id>", su, c.want)
+				}
+			})
 		}
 	})
 
 	t.Run("invalid json returns 400", func(t *testing.T) {
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/shorten", strings.NewReader("not json"))
-		h.Shorten(rec, req)
+		h.Shorten(rec, newJSONRequest(http.MethodPost, "/shorten", "not json"))
 		t.Log("status:", rec.Code, "body:", rec.Body.String())
 
 		if rec.Code != http.StatusBadRequest {
@@ -105,10 +167,22 @@ func TestShorten(t *testing.T) {
 		}
 	})
 
+	t.Run("trailing data returns 400", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		h.Shorten(rec, newJSONRequest(http.MethodPost, "/shorten", `{"url":"https://example.com"}{"url":"https://other.example"}`))
+		t.Log("status:", rec.Code, "body:", rec.Body.String())
+
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("status = %d, want 400", rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), "unexpected data") {
+			t.Errorf("body = %q, want mention of unexpected data", rec.Body.String())
+		}
+	})
+
 	t.Run("invalid url returns 400 with reason", func(t *testing.T) {
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/shorten", strings.NewReader(`{"url":"ftp://example.com"}`))
-		h.Shorten(rec, req)
+		h.Shorten(rec, newJSONRequest(http.MethodPost, "/shorten", `{"url":"ftp://example.com"}`))
 		t.Log("status:", rec.Code, "body:", rec.Body.String())
 
 		if rec.Code != http.StatusBadRequest {
@@ -122,12 +196,49 @@ func TestShorten(t *testing.T) {
 	t.Run("body over limit returns 413", func(t *testing.T) {
 		rec := httptest.NewRecorder()
 		body := `{"url":"` + strings.Repeat("a", maxBodyBytes) + `"}`
-		req := httptest.NewRequest(http.MethodPost, "/shorten", strings.NewReader(body))
-		h.Shorten(rec, req)
+		h.Shorten(rec, newJSONRequest(http.MethodPost, "/shorten", body))
 		t.Log("body bytes:", len(body), "cap:", maxBodyBytes, "status:", rec.Code, "body:", rec.Body.String())
 
 		if rec.Code != http.StatusRequestEntityTooLarge {
 			t.Errorf("status = %d, want 413", rec.Code)
+		}
+	})
+
+	t.Run("missing content type returns 415", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/shorten", strings.NewReader(`{"url":"https://example.com"}`))
+		h.Shorten(rec, req)
+		t.Log("status:", rec.Code, "body:", rec.Body.String())
+
+		if rec.Code != http.StatusUnsupportedMediaType {
+			t.Errorf("status = %d, want 415", rec.Code)
+		}
+	})
+
+	t.Run("wrong content type returns 415", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/shorten", strings.NewReader(`{"url":"https://example.com"}`))
+		req.Header.Set("Content-Type", "text/plain")
+		h.Shorten(rec, req)
+		t.Log("status:", rec.Code, "body:", rec.Body.String())
+
+		if rec.Code != http.StatusUnsupportedMediaType {
+			t.Errorf("status = %d, want 415", rec.Code)
+		}
+	})
+
+	t.Run("storage failure returns 500", func(t *testing.T) {
+		broken := newTestHandler(t)
+		if err := broken.Store.Close(); err != nil {
+			t.Fatalf("close store: %v", err)
+		}
+
+		rec := httptest.NewRecorder()
+		broken.Shorten(rec, newJSONRequest(http.MethodPost, "/shorten", `{"url":"https://example.com"}`))
+		t.Log("status:", rec.Code, "body:", rec.Body.String())
+
+		if rec.Code != http.StatusInternalServerError {
+			t.Errorf("status = %d, want 500", rec.Code)
 		}
 	})
 }
@@ -139,7 +250,7 @@ func TestRedirect(t *testing.T) {
 	mux.HandleFunc("GET /{id}", h.Redirect)
 
 	t.Run("known id redirects 302", func(t *testing.T) {
-		id, err := h.Store.Create("https://example.com")
+		id, err := h.Store.Create(t.Context(), "https://example.com")
 		if err != nil {
 			t.Fatalf("Create: %v", err)
 		}
