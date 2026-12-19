@@ -5,10 +5,11 @@ Learn building a Go HTTP server in Go from first principles via a practical URL 
 Use Express.js as mental reference. Don't build a complex server upfront - incremental, hands-on.
 
 ## Current State
-- `main.go` (~64 lines) - wiring: `storage.New(path)` (`DB_PATH` env, fallback `"urls.db"`) + `handler.New(db)` + `NewServeMux` + `middleware.Logging(mux)` + explicit `http.Server` timeouts (ReadHeader 5s / Read 10s / Write 10s / Idle 60s) + `PORT` env (fallback `"8080"`) + graceful shutdown (`signal.NotifyContext` SIGINT/SIGTERM -> `srv.Shutdown` 5s -> `db.Close`)
-- `internal/storage/sqlite.go` - `package storage`, `Store{db}` + `New(path)/Get/Create/Close` (non-idempotent, unique ID per POST), unexported `charset`/`generateID`
-- `internal/handler/handler.go` - `package handler`, `Handler{Store}` + `New` + `Health/Shorten/Redirect` methods, unexported `writeJSON`/`validateURL`; `Shorten` caps body via `http.MaxBytesReader` (const `maxBodyBytes = 8<<10`) -> 413 on overflow; `writeJSON` logs `Encode` errors
-- `internal/middleware/logger.go` - `package middleware`, `Logging(next)` wrapper
+- `main.go` (~67 lines) - wiring: `storage.New(path)` returns `(*Store, error)` (`DB_PATH` env, fallback `"urls.db"`, fatal on open error) + `handler.New(db)` + `NewServeMux` + `middleware.Logging(middleware.JSONErrors(mux))` + explicit `http.Server` timeouts (ReadHeader 5s / Read 10s / Write 10s / Idle 60s) + `PORT` env (fallback `"8080"`) + graceful shutdown (`signal.NotifyContext` SIGINT/SIGTERM -> `srv.Shutdown` 5s -> `db.Close`)
+- `internal/storage/sqlite.go` - `package storage`, `Store{db}` + `New(path) (*Store, error)` / `Get(ctx, id)` / `Create(ctx, longURL)` / `Ping(ctx)` / `Close`, unexported `charset`/`generateID`; non-idempotent, unique ID per POST; DSN pragmas `busy_timeout(5000)` + `journal_mode(WAL)` applied per connection (fixes SQLITE_BUSY on concurrent writes); `Create` uses `INSERT ... ON CONFLICT(id) DO NOTHING` + `RowsAffected` with a bounded 5-attempt collision retry
+- `internal/handler/handler.go` - `package handler`, `Handler{Store}` + `New` + `Health/Shorten/Redirect` methods, unexported `writeJSON`/`validateURL`/`isJSON`; `Health` pings DB with 2s timeout -> 503 `database unavailable` on failure; `Shorten` requires `Content-Type: application/json` (415 otherwise), caps body via `http.MaxBytesReader` (const `maxBodyBytes = 8<<10`) -> 413, rejects trailing JSON -> 400, logs storage errors; `short_url` built from request `r.Host` + scheme (https when `r.TLS != nil`); `writeJSON` marshals first so encode failures can still return 500
+- `internal/middleware/logger.go` - `package middleware`, `Logging(next)` wrapper with status-capturing `ResponseWriter`; logs `METHOD PATH STATUS DURATION BYTES`
+- `internal/middleware/jsonerrors.go` - `JSONErrors(next)` rewrites ServeMux's default `text/plain` 404/405 into `{"error":...}` JSON
 - Tests: `internal/{storage,handler,middleware}/*_test.go` + `main_test.go` - stdlib `testing` + `httptest`, temp-dir SQLite per test, no test framework
 - `go.mod` - Go 1.27.1, `module github.com/chandanyuva/url_shortener`, dep `modernc.org/sqlite v1.60.1` for file persistence
 
@@ -20,7 +21,8 @@ Use Express.js as mental reference. Don't build a complex server upfront - incre
 - Persistence: `urls.db` SQLite file in repo root via `modernc.org/sqlite`, gitignored (`*.db*`)
 - Short ID: 6-char base62 via `math/rand`
 - Container: single-stage `golang:1.27-alpine` Dockerfile (`go build` baked, `HEALTHCHECK`) + `docker-compose.yml` (named volume `urls-data` at `/data`, `DB_PATH=/data/urls.db`) - verified healthy, DB persisted across restart
-- Hardening (stage 10): `http.Server` timeouts + `PORT` env + graceful shutdown in `main.go`; 8 KiB request body cap -> 413 (`http.MaxBytesReader`) in `handler.Shorten`; `writeJSON` logs encode errors (marshal-first 500 variant deferred)
+- Hardening (stage 10): `http.Server` timeouts + `PORT` env + graceful shutdown in `main.go`; 8 KiB request body cap -> 413 (`http.MaxBytesReader`) in `handler.Shorten`; `writeJSON` marshal-first (500 on encode failure)
+- Reliability (stage 11): `storage.New` returns error (no `log.Fatal` in the library); ctx-aware DB calls; DB-backed `/health`; strict `Content-Type`; trailing-JSON rejection; storage errors logged at the handler boundary; status/bytes access log; JSON 404/405
 - Tests: agent writes them, user reads/understands (user does not write test code); `t.Log` at key points in every test (visible with `go test -v`)
 
 ## Docker Optimization (future - NOT used yet)
@@ -83,9 +85,11 @@ Also consider: pin `alpine:3.x` instead of `latest`, `--mount=type=cache` for mo
 8. Testing - stdlib `testing` + `httptest`, table-driven `t.Run` subtests, `t.Log`, `t.TempDir()` isolation
 9. Containerization - single-stage `Dockerfile` + `docker-compose.yml`, named volume, healthcheck, `DB_PATH` env
 10. Hardening - `http.Server` timeouts + `PORT` env, graceful shutdown (`signal.NotifyContext` + `srv.Shutdown` + `db.Close`), 8 KiB request body cap (413), `writeJSON` encode-error logging
+11. Reliability - `storage.New` returns error + ctx-aware `Get/Create/Ping`, bounded `ON CONFLICT` collision retries, DB-backed `/health` (503), strict JSON `Content-Type` (415) + trailing-JSON rejection (400), handler storage-error logging, access log status/bytes, JSON 404/405 middleware
 
 ## Verification
-- **Primary:** `gofmt -l . && go vet ./... && go test -race -count=1 ./...` - all green (15 test funcs / 30 runs)
+- **Primary:** `gofmt -l . && go vet ./... && go test -race -count=1 ./...` - all green (24 test funcs / 48 runs)
+- **Reliability smoke:** `/health` -> 200 with DB up, 503 `{"error":"database unavailable"}` with DB closed; missing/wrong `Content-Type` -> 415; trailing JSON -> 400; oversized body -> 413; `GET /` and `POST /health` -> JSON 404/405; access log shows `METHOD PATH STATUS DURATION BYTES`
 - **Manual smoke (running server):** `curl http://localhost:8080/health` -> 200
 - `curl -X POST localhost:8080/shorten -H 'Content-Type: application/json' -d '{"url":"https://example.com"}'` -> 201
 - `curl -v http://localhost:8080/{id}` -> 302 Location
