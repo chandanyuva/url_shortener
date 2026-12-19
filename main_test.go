@@ -28,7 +28,7 @@ func newTestServer(t *testing.T) *httptest.Server {
 	mux.HandleFunc("GET /health", h.Health)
 	mux.HandleFunc("POST /shorten", h.Shorten)
 	mux.HandleFunc("GET /{id}", h.Redirect)
-	srv := httptest.NewServer(middleware.Logging(mux))
+	srv := httptest.NewServer(middleware.Logging(middleware.JSONErrors(mux)))
 	t.Cleanup(srv.Close)
 	return srv
 }
@@ -127,5 +127,45 @@ func TestNonIdempotentViaHTTP(t *testing.T) {
 
 	if id1 == id2 {
 		t.Errorf("two POSTs of same URL returned same id %q - want unique per POST", id1)
+	}
+}
+
+func TestJSONErrorResponses(t *testing.T) {
+	srv := newTestServer(t)
+
+	cases := []struct {
+		name     string
+		method   string
+		path     string
+		want     int
+		wantBody string
+	}{
+		{"unknown path", http.MethodGet, "/a/b", http.StatusNotFound, "not found"},
+		{"method not allowed", http.MethodPost, "/health", http.StatusMethodNotAllowed, "method not allowed"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			req, err := http.NewRequest(c.method, srv.URL+c.path, nil)
+			if err != nil {
+				t.Fatalf("NewRequest: %v", err)
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("%s %s: %v", c.method, c.path, err)
+			}
+			defer resp.Body.Close()
+			raw, _ := io.ReadAll(resp.Body)
+			t.Log(c.method, c.path, "->", resp.StatusCode, resp.Header.Get("Content-Type"), strings.TrimSpace(string(raw)))
+
+			if resp.StatusCode != c.want {
+				t.Errorf("status = %d, want %d", resp.StatusCode, c.want)
+			}
+			if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+				t.Errorf("Content-Type = %q, want application/json", ct)
+			}
+			if !strings.Contains(string(raw), c.wantBody) {
+				t.Errorf("body = %q, want mention of %q", raw, c.wantBody)
+			}
+		})
 	}
 }

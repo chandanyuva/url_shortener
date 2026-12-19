@@ -29,7 +29,7 @@ func main() {
 	mux.HandleFunc("GET /health", h.Health)
 	mux.HandleFunc("POST /shorten", h.Shorten)
 	mux.HandleFunc("GET /{id}", h.Redirect)
-	wrapped := middleware.Logging(mux)
+	wrapped := middleware.Logging(middleware.JSONErrors(mux))
 
 	port := os.Getenv("PORT")
 	if port == "" {

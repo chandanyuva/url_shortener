@@ -52,4 +52,31 @@ func TestLoggingLogsRequest(t *testing.T) {
 	if !strings.Contains(out, "/foo") {
 		t.Errorf("log missing path /foo: %q", out)
 	}
+	if !strings.Contains(out, "200") {
+		t.Errorf("log missing status 200: %q", out)
+	}
+	if !strings.Contains(out, "0B") {
+		t.Errorf("log missing body size 0B: %q", out)
+	}
+}
+
+func TestLoggingCapturesStatusAndBytes(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTeapot)
+		w.Write([]byte("hello"))
+	})
+	Logging(inner).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/tea", nil))
+
+	out := buf.String()
+	t.Log("captured log:", strings.TrimSpace(out))
+	if !strings.Contains(out, "418") {
+		t.Errorf("log missing status 418: %q", out)
+	}
+	if !strings.Contains(out, "5B") {
+		t.Errorf("log missing body size 5B: %q", out)
+	}
 }
